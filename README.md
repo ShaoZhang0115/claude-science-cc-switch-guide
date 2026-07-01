@@ -1,18 +1,22 @@
 # Claude Science via cc-switch
 
-本仓库记录如何借助后续开发的 cc-switch 支持，让 Claude Science 使用第三方 Anthropic-compatible 模型作为主模型，而不是只替换科学工具模型。
+[English](README.md) | [简体中文](README.zh-CN.md)
 
-适用版本：cc-switch PR [farion1231/cc-switch#4846](https://github.com/farion1231/cc-switch/pull/4846) 或包含同等功能的后续版本。
+This repository documents and automates a practical Claude Science integration path through cc-switch. The goal is to make Claude Science use a third-party Anthropic-compatible provider as its main model, while keeping real provider credentials inside cc-switch.
 
-## 核心结论
+Supported baseline: cc-switch PR [farion1231/cc-switch#4846](https://github.com/farion1231/cc-switch/pull/4846), or any later cc-switch version with equivalent Claude Science support.
 
-Claude Science 的主模型请求会走 Anthropic `/v1/messages` 形态。cc-switch 兼容方案不是走 `managed_endpoints`，而是：
+## Summary
 
-1. cc-switch 启动本机代理，默认 `http://127.0.0.1:15721`。
-2. cc-switch 创建隔离的 Claude Science managed profile：`~/.cc-switch/claude-science-proxy`。
-3. cc-switch 在该 profile 内写入本地 proxy-managed OAuth token，让 Science 能启动到可用状态。
-4. cc-switch 用 `ANTHROPIC_BASE_URL=http://127.0.0.1:15721` 启动 Claude Science。
-5. Claude Science GUI 的主模型请求进入 cc-switch，再由 cc-switch 转给当前选中的第三方 provider。
+Claude Science main-model requests use the Anthropic `/v1/messages` shape. The integration should proxy the main model path, not `managed_endpoints`. `managed_endpoints` is for Science tool-side model routing and does not replace the Claude Science main brain.
+
+The supported path is:
+
+1. Run the cc-switch local proxy, currently `http://127.0.0.1:15721`.
+2. Create an isolated Claude Science managed profile at `~/.cc-switch/claude-science-proxy`.
+3. Write a local proxy-managed OAuth token that Claude Science accepts as a logged-in profile.
+4. Start Claude Science with `ANTHROPIC_BASE_URL=http://127.0.0.1:15721`.
+5. Let Claude Science GUI send `/v1/messages` to cc-switch, then let cc-switch forward to the selected third-party provider.
 
 ```mermaid
 flowchart LR
@@ -23,27 +27,70 @@ flowchart LR
   E --> F["Third-party Anthropic-compatible API"]
 ```
 
-## 需要用户配置什么
+## One-Command Launch
 
-只需要配置三件事：
+If your cc-switch provider is already configured, the fastest path is:
 
-1. 安装 Claude Science CLI。
-   - 默认路径：`~/.claude-science/bin/claude-science`
-   - 如果不在默认路径，可设置：`CLAUDE_SCIENCE_BIN=/path/to/claude-science`
+```bash
+cp config/example.env .env
+$EDITOR .env
+./scripts/launch-science.sh
+```
 
-2. 在 cc-switch 里配置一个可用 Claude provider。
-   - base URL 示例：`https://api.deepseek.com/anthropic`
-   - API key 或 auth token 放在 cc-switch provider 配置里。
-   - 不要把真实第三方 key 写进 Claude Science。
+At minimum, `.env` should contain `CC_SWITCH_REPO` when the cc-switch proxy is not already running:
 
-3. 通过 cc-switch 启动 Claude Science。
-   - 使用 cc-switch UI 的 Claude Science 启动入口。
-   - 不需要手动改 `~/.claude-science` 默认 profile。
-   - 不需要手动配置 `managed_endpoints`。
+```text
+CC_SWITCH_REPO=/absolute/path/to/cc-switch
+CC_SWITCH_PROXY_URL=http://127.0.0.1:15721
+```
 
-## cc-switch 自动做什么
+The launcher will:
 
-cc-switch 会自动管理下面的文件：
+1. Create or refresh the managed profile at `~/.cc-switch/claude-science-proxy`.
+2. Write a Claude Science-compatible encrypted proxy OAuth token.
+3. Start cc-switch with `pnpm dev` if `127.0.0.1:15721` is not listening and `CC_SWITCH_REPO` is set.
+4. Start Claude Science with `ANTHROPIC_BASE_URL=http://127.0.0.1:15721`.
+5. Open the Claude Science URL.
+
+Start without opening the browser:
+
+```bash
+./scripts/launch-science.sh --no-open
+```
+
+Require an existing cc-switch proxy instead of auto-starting one:
+
+```bash
+./scripts/launch-science.sh --no-start-cc-switch
+```
+
+If the launcher started cc-switch dev, stop it with:
+
+```bash
+./scripts/stop-cc-switch-dev.sh
+```
+
+## Required Configuration
+
+You only need three things:
+
+1. Install the Claude Science CLI.
+   - Default path: `~/.claude-science/bin/claude-science`
+   - Override path: `CLAUDE_SCIENCE_BIN=/path/to/claude-science`
+
+2. Configure a working Claude provider in cc-switch.
+   - Example base URL: `https://api.deepseek.com/anthropic`
+   - Store the API key or auth token in the cc-switch provider configuration.
+   - Do not put real third-party keys into Claude Science.
+
+3. Start Claude Science through cc-switch or this repository.
+   - Use the cc-switch Claude Science launcher, or run `./scripts/launch-science.sh`.
+   - You do not need to modify the default `~/.claude-science` profile.
+   - You do not need to configure Claude Science `managed_endpoints`.
+
+## Managed Profile
+
+cc-switch or the launcher manages these files:
 
 ```text
 ~/.cc-switch/claude-science-proxy/
@@ -54,7 +101,7 @@ cc-switch 会自动管理下面的文件：
   logs/
 ```
 
-启动时注入的环境变量：
+Claude Science is started with:
 
 ```text
 ANTHROPIC_BASE_URL=http://127.0.0.1:15721
@@ -62,37 +109,37 @@ ANTHROPIC_AUTH_TOKEN=PROXY_MANAGED
 ANTHROPIC_API_KEY=PROXY_MANAGED
 ```
 
-这里的 `PROXY_MANAGED` 不是上游真实凭据，只是让 Claude Science managed profile 通过本地登录状态检查。真实第三方模型凭据仍然只存在于 cc-switch provider 中。
+`PROXY_MANAGED` is not a real upstream credential. It is only a local placeholder that lets the isolated Claude Science profile pass its login checks. Real third-party provider credentials stay in cc-switch.
 
-## DeepSeek 兼容点
+## DeepSeek Compatibility
 
-Claude Science 会触发一些 DeepSeek Anthropic-compatible endpoint 不接受的请求形态。cc-switch PR 中已处理：
+Claude Science can emit request shapes that DeepSeek's Anthropic-compatible endpoint rejects. The cc-switch PR handles the known cases:
 
-- `thinking.type = "auto"` -> `thinking.type = "adaptive"`
-- 有效 `tool_choice` 请求 -> 保留 `tool_choice`，同时禁用 top-level thinking 并移除 effort 字段
-- reactive retry 时清理 thinking beta header，避免上游仍把请求视为 thinking mode
+- `thinking.type = "auto"` becomes `thinking.type = "adaptive"`.
+- Valid `tool_choice` requests keep `tool_choice`, while top-level thinking is disabled and effort fields are removed.
+- Reactive retry removes thinking beta headers when the upstream returns a thinking/tool-choice incompatibility.
 
-这解决的典型错误是：
+The typical error fixed by this layer is:
 
 ```text
 Thinking mode does not support this tool_choice
 ```
 
-## 验证流程
+## Validation
 
-先运行只读诊断：
+Run a read-only diagnostic first:
 
 ```bash
 ./scripts/doctor.sh
 ```
 
-如果希望缺项时返回非 0，用严格模式：
+Use strict mode if missing requirements should return a non-zero exit code:
 
 ```bash
 ./scripts/doctor.sh --strict
 ```
 
-在 Claude Science GUI 中发送一个真实工具任务，例如：
+In the Claude Science GUI, run a real tool task:
 
 ```text
 Use Python to create two artifacts named cc_switch_manual_smoke.csv and cc_switch_manual_smoke.md.
@@ -101,52 +148,52 @@ The markdown must include MANUAL_SCIENCE_PROXY_OK.
 In the final answer include MANUAL_SCIENCE_PROXY_OK and both artifact filenames.
 ```
 
-完成后检查 artifact：
+Then check artifacts:
 
 ```bash
 ./scripts/query-artifacts.sh 'cc_switch_manual_smoke%'
 ```
 
-检查 tool_choice 错误计数：
+Check whether the DeepSeek thinking/tool-choice error count increased:
 
 ```bash
 ./scripts/count-toolchoice-errors.sh
 ```
 
-如果计数在一次新的 GUI 工具任务前后没有增加，说明 DeepSeek `thinking + tool_choice` 兼容层没有再触发 Science 后台 dependency-extraction 失败。
+If the count stays stable across a new GUI tool task, the compatibility layer is not triggering the Science dependency-extraction failure again.
 
-## 已验证结果
+## Verified Local Result
 
-本地实测环境：
+Local validation used:
 
-- cc-switch proxy：`127.0.0.1:15721`
-- Claude Science GUI：`http://localhost:55263/projects/proj_3e15ad38b187/frames/61137dc0-03f3-4576-836b-175b263918ca`
-- provider：DeepSeek official Anthropic-compatible endpoint
-- GUI marker：`TOOLCHOICE_REGRESSION6_OK`
-- artifacts：
+- cc-switch proxy: `127.0.0.1:15721`
+- Claude Science GUI: `http://localhost:55263/projects/proj_3e15ad38b187/frames/61137dc0-03f3-4576-836b-175b263918ca`
+- provider: DeepSeek official Anthropic-compatible endpoint
+- GUI marker: `TOOLCHOICE_REGRESSION6_OK`
+- artifacts:
   - `cc_switch_toolchoice_regression6_20260701.csv`
   - `cc_switch_toolchoice_regression6_20260701.md`
-- `Thinking mode does not support this tool_choice` 计数：运行前 11，运行后仍为 11
+- `Thinking mode does not support this tool_choice` count: 11 before the GUI run, still 11 after the GUI run
 
-## 常见问题
+## FAQ
 
-### Science 日志里出现 401 profile fetch
+### Science logs a 401 profile fetch
 
-如果 managed profile 使用的是 `cc-switch-proxy@local.invalid` / `PROXY_MANAGED`，Science 可能会记录 Claude.ai profile fetch 401。只要 GUI 能运行、`/v1/messages` 进入 cc-switch、工具和 artifacts 能完成，这不是主模型代理链路失败。
+With the managed profile identity `cc-switch-proxy@local.invalid` / `PROXY_MANAGED`, Claude Science may log a Claude.ai profile fetch 401. This is not a main-model proxy failure if the GUI runs, `/v1/messages` reaches cc-switch, tools complete, and artifacts are saved.
 
-### GUI 提示 python, r, operon-mcp environments failed
+### The GUI says python, r, or operon-mcp environments failed
 
-这通常和 Science 自带环境/MCP catalog 初始化有关。实际 Python tool 仍可能可用。以真实 Python tool run 和 artifact 保存结果为准。
+This usually comes from Science environment or MCP catalog initialization. Python tools may still work. Treat a real Python tool run and saved artifacts as the source of truth.
 
-### 什么时候需要看 cc-switch 日志
+### Where are cc-switch logs?
 
-看这个文件：
+Use:
 
 ```text
 ~/.cc-switch/logs/cc-switch.log
 ```
 
-关键字：
+Useful search terms:
 
 ```text
 /v1/messages
@@ -155,15 +202,15 @@ RECT-001
 Thinking mode does not support this tool_choice
 ```
 
-### 什么时候需要看 Science 日志
+### Where are Claude Science logs?
 
-看今天的日志：
+Use today's managed profile log:
 
 ```text
 ~/.cc-switch/claude-science-proxy/logs/server-YYYYMMDD.log
 ```
 
-关键字：
+Useful search terms:
 
 ```text
 [AgentService] Completed
@@ -172,11 +219,12 @@ dependency-extraction
 Thinking mode does not support this tool_choice
 ```
 
-## 脚本
+## Scripts
 
-- `scripts/doctor.sh`：只读诊断 CLI、profile、proxy port、Science status、日志和 DB。
-- `scripts/count-toolchoice-errors.sh`：统计 Science 日志中的 DeepSeek `tool_choice` thinking 错误。
-- `scripts/query-artifacts.sh`：查询 managed profile DB 中的 artifact 文件、checksum 和 frame。
+- `scripts/launch-science.sh`: create the managed profile, start cc-switch if needed, and launch Claude Science.
+- `scripts/doctor.sh`: read-only diagnostic for CLI, managed profile, proxy port, Science status, logs, and DB.
+- `scripts/stop-cc-switch-dev.sh`: stop the cc-switch dev process started by `launch-science.sh`.
+- `scripts/count-toolchoice-errors.sh`: count DeepSeek thinking/tool-choice errors in Science logs.
+- `scripts/query-artifacts.sh`: inspect artifact records in the managed profile DB.
 
-所有脚本默认只读，不会发送模型请求，不会修改 profile，不会读取或打印真实 API key。
-
+Except for `launch-science.sh`, scripts are read-only by default. The launcher writes only to the managed profile and does not read, print, or save real third-party API keys.
