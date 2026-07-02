@@ -29,7 +29,15 @@ DB_PATH="$PROFILE_DIR/operon-cli.db"
 CONFIG_PATH="$PROFILE_DIR/config.toml"
 TOKEN_PATH="$PROFILE_DIR/.oauth-tokens/local-dev.enc"
 KEY_PATH="$PROFILE_DIR/encryption.key"
+ACTIVE_ORG_PATH="$PROFILE_DIR/active-org.json"
 FAILURES=0
+
+if [ -f "$ACTIVE_ORG_PATH" ]; then
+  ORG_UUID="$(sed -n 's/.*"org_uuid"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ACTIVE_ORG_PATH" | head -n 1)"
+  if [ -n "$ORG_UUID" ] && [ -f "$PROFILE_DIR/orgs/$ORG_UUID/operon-cli.db" ]; then
+    DB_PATH="$PROFILE_DIR/orgs/$ORG_UUID/operon-cli.db"
+  fi
+fi
 
 ok() {
   printf '[ok] %s\n' "$1"
@@ -131,4 +139,3 @@ if [ "$STRICT" -eq 1 ] && [ "$FAILURES" -gt 0 ]; then
 fi
 
 printf '\nDiagnostics completed with %s warning(s).\n' "$FAILURES"
-

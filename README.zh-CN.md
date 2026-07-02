@@ -125,6 +125,21 @@ Claude Science 会触发一些 DeepSeek Anthropic-compatible endpoint 不接受�
 Thinking mode does not support this tool_choice
 ```
 
+如果你的本地 cc-switch 版本还没有包含这些 request rewrite，可以在启动
+Claude Science 前先运行轻量本地 shim：
+
+```bash
+./scripts/start-science-shim.sh
+./scripts/launch-science.sh --proxy-url http://127.0.0.1:15722
+```
+
+shim 会监听 `127.0.0.1:15722`，转发到 `127.0.0.1:15721` 的
+cc-switch，只改写 DeepSeek 不兼容的 thinking 字段。停止 shim：
+
+```bash
+./scripts/stop-science-shim.sh
+```
+
 ## 验证流程
 
 先运行只读诊断：
@@ -223,8 +238,10 @@ Thinking mode does not support this tool_choice
 
 - `scripts/launch-science.sh`：创建 managed profile，按需启动 cc-switch，并启动 Claude Science。
 - `scripts/doctor.sh`：只读诊断 CLI、managed profile、proxy port、Science status、日志和 DB。
+- `scripts/start-science-shim.sh`：在 `127.0.0.1:15722` 启动本地 DeepSeek 兼容 shim。
+- `scripts/stop-science-shim.sh`：停止本地 DeepSeek 兼容 shim。
 - `scripts/stop-cc-switch-dev.sh`：停止由 `launch-science.sh` 自动启动的 cc-switch dev 进程。
 - `scripts/count-toolchoice-errors.sh`：统计 Science 日志中的 DeepSeek thinking/tool-choice 错误。
 - `scripts/query-artifacts.sh`：查询 managed profile DB 中的 artifact 记录。
 
-除 `launch-science.sh` 外，其它脚本默认只读。launcher 只写入 managed profile，不会读取、打印或保存真实第三方 API key。
+`launch-science.sh` 和 shim 启停脚本只写入 managed profile，不会读取、打印或保存真实第三方 API key。

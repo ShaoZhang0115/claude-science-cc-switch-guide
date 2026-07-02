@@ -105,6 +105,8 @@ PROXY_URL="${CC_SWITCH_PROXY_URL:-http://127.0.0.1:15721}"
 CONFIG_PATH="$PROFILE_DIR/config.toml"
 PID_FILE="$PROFILE_DIR/cc-switch-dev.pid"
 DEV_LOG="$PROFILE_DIR/logs/cc-switch-dev.log"
+TODAY="$(date +%Y%m%d)"
+SCIENCE_LOG="$PROFILE_DIR/logs/server-$TODAY.log"
 
 log() {
   printf '[launch] %s\n' "$1"
@@ -212,6 +214,10 @@ const tokenDir = path.join(profile, '.oauth-tokens');
 const configPath = path.join(profile, 'config.toml');
 const keyPath = path.join(profile, 'encryption.key');
 const tokenPath = path.join(tokenDir, 'local-dev.enc');
+const activeOrgPath = path.join(profile, 'active-org.json');
+const accountUuid = '00000000-0000-4000-8000-000000000001';
+const orgUuid = '00000000-0000-4000-8000-000000000002';
+const orgName = 'cc-switch proxy';
 const requiredKeys = [
   'ANTHROPIC_API_KEY_ENCRYPTION_KEY',
   'OAUTH_ENCRYPTION_KEY',
@@ -252,6 +258,12 @@ fs.chmodSync(tokenDir, 0o700);
 
 fs.writeFileSync(configPath, `[paths]\nauth_dir = ${tomlString(profile)}\n`);
 fs.chmodSync(configPath, 0o600);
+fs.writeFileSync(activeOrgPath, JSON.stringify({
+  org_uuid: orgUuid,
+  org_name: orgName,
+  account_uuid: accountUuid,
+}, null, 2) + '\n');
+fs.chmodSync(activeOrgPath, 0o600);
 
 let keys = new Map();
 if (fs.existsSync(keyPath)) {
@@ -277,9 +289,9 @@ const token = {
   provider: 'claude_ai',
   scopes: 'openid profile email user:inference user:file_upload user:profile user:mcp_servers user:plugins',
   email: 'cc-switch-proxy@local.invalid',
-  account_uuid: 'local-dev',
-  org_uuid: null,
-  org_name: null,
+  account_uuid: accountUuid,
+  org_uuid: orgUuid,
+  org_name: orgName,
   subscription_type: 'pro',
   rate_limit_tier: null,
   seat_tier: null,
@@ -317,6 +329,22 @@ science_status() {
   "$SCIENCE_BIN" status --data-dir "$PROFILE_DIR" --config "$CONFIG_PATH"
 }
 
+status_port() {
+  printf '%s\n' "$1" | sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1
+}
+
+daemon_health_ok() {
+  local port="$1"
+  [ -n "$port" ] || return 1
+  command -v curl >/dev/null 2>&1 || return 1
+  curl --noproxy '*' -fsS --max-time 2 "http://127.0.0.1:$port/health" >/dev/null 2>&1
+}
+
+latest_logged_url() {
+  [ -f "$SCIENCE_LOG" ] || return 1
+  sed -n 's/.*Web UI → \(http[^[:space:]]*\).*/\1/p' "$SCIENCE_LOG" | tail -n 1
+}
+
 launch_science() {
   [ -x "$SCIENCE_BIN" ] || die "Claude Science CLI is not executable: $SCIENCE_BIN"
 
@@ -335,10 +363,19 @@ launch_science() {
       --config "$CONFIG_PATH" >/dev/null
 
   local attempt=0
+  local science_port=""
   while [ "$attempt" -lt 80 ]; do
-    if STATUS_JSON="$(science_status 2>/dev/null)" && printf '%s' "$STATUS_JSON" | grep -q '"running"[[:space:]]*:[[:space:]]*true'; then
-      printf '%s\n' "$STATUS_JSON" >"$PROFILE_DIR/last-status.json"
-      break
+    if STATUS_JSON="$(science_status 2>/dev/null)"; then
+      if printf '%s' "$STATUS_JSON" | grep -q '"running"[[:space:]]*:[[:space:]]*true'; then
+        printf '%s\n' "$STATUS_JSON" >"$PROFILE_DIR/last-status.json"
+        break
+      fi
+      science_port="$(status_port "$STATUS_JSON")"
+      if daemon_health_ok "$science_port"; then
+        printf '%s\n' "$STATUS_JSON" >"$PROFILE_DIR/last-status.json"
+        log "Claude Science health endpoint is ready on port $science_port"
+        break
+      fi
     fi
     sleep 0.25
     attempt=$((attempt + 1))
@@ -349,8 +386,13 @@ launch_science() {
     die "Claude Science did not report running"
   fi
 
-  URL_OUTPUT="$("$SCIENCE_BIN" url --data-dir "$PROFILE_DIR" --config "$CONFIG_PATH")"
-  SCIENCE_URL="$(printf '%s\n' "$URL_OUTPUT" | grep -E '^https?://' | head -n 1)"
+  SCIENCE_URL=""
+  if URL_OUTPUT="$("$SCIENCE_BIN" url --data-dir "$PROFILE_DIR" --config "$CONFIG_PATH" 2>/dev/null)"; then
+    SCIENCE_URL="$(printf '%s\n' "$URL_OUTPUT" | grep -E '^https?://' | head -n 1)"
+  fi
+  if [ -z "$SCIENCE_URL" ]; then
+    SCIENCE_URL="$(latest_logged_url || true)"
+  fi
   if [ -z "$SCIENCE_URL" ]; then
     die "Claude Science URL command did not return a URL"
   fi

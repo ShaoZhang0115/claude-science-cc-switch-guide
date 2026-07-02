@@ -125,6 +125,22 @@ The typical error fixed by this layer is:
 Thinking mode does not support this tool_choice
 ```
 
+If your local cc-switch build does not yet include those request rewrites, run
+the lightweight local shim before launching Claude Science:
+
+```bash
+./scripts/start-science-shim.sh
+./scripts/launch-science.sh --proxy-url http://127.0.0.1:15722
+```
+
+The shim listens on `127.0.0.1:15722`, forwards to cc-switch at
+`127.0.0.1:15721`, and only rewrites the DeepSeek-incompatible thinking fields.
+Stop it with:
+
+```bash
+./scripts/stop-science-shim.sh
+```
+
 ## Validation
 
 Run a read-only diagnostic first:
@@ -223,8 +239,11 @@ Thinking mode does not support this tool_choice
 
 - `scripts/launch-science.sh`: create the managed profile, start cc-switch if needed, and launch Claude Science.
 - `scripts/doctor.sh`: read-only diagnostic for CLI, managed profile, proxy port, Science status, logs, and DB.
+- `scripts/start-science-shim.sh`: start a local DeepSeek compatibility shim on `127.0.0.1:15722`.
+- `scripts/stop-science-shim.sh`: stop the local DeepSeek compatibility shim.
 - `scripts/stop-cc-switch-dev.sh`: stop the cc-switch dev process started by `launch-science.sh`.
 - `scripts/count-toolchoice-errors.sh`: count DeepSeek thinking/tool-choice errors in Science logs.
 - `scripts/query-artifacts.sh`: inspect artifact records in the managed profile DB.
 
-Except for `launch-science.sh`, scripts are read-only by default. The launcher writes only to the managed profile and does not read, print, or save real third-party API keys.
+`launch-science.sh` and the shim start/stop scripts write only to the managed
+profile. They do not read, print, or save real third-party API keys.
