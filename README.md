@@ -49,8 +49,9 @@ The launcher will:
 1. Create or refresh the managed profile at `~/.cc-switch/claude-science-proxy`.
 2. Write a Claude Science-compatible encrypted proxy OAuth token.
 3. Start cc-switch with `pnpm dev` if `127.0.0.1:15721` is not listening and `CC_SWITCH_REPO` is set.
-4. Start Claude Science with `ANTHROPIC_BASE_URL=http://127.0.0.1:15721`.
-5. Open the Claude Science URL.
+4. Optionally start the local Science shim when `SCIENCE_SHIM_MODE` requires it.
+5. Start Claude Science with the selected proxy URL.
+6. Open the Claude Science URL.
 
 Start without opening the browser:
 
@@ -62,6 +63,12 @@ Require an existing cc-switch proxy instead of auto-starting one:
 
 ```bash
 ./scripts/launch-science.sh --no-start-cc-switch
+```
+
+Force the DeepSeek compatibility shim for an older cc-switch build:
+
+```bash
+SCIENCE_SHIM_MODE=always ./scripts/launch-science.sh
 ```
 
 If the launcher started cc-switch dev, stop it with:
@@ -126,20 +133,38 @@ Thinking mode does not support this tool_choice
 ```
 
 If your local cc-switch build does not yet include those request rewrites, run
-the lightweight local shim before launching Claude Science:
+the launcher with the lightweight local shim enabled:
+
+```bash
+SCIENCE_SHIM_MODE=always ./scripts/launch-science.sh
+```
+
+The launcher will start or verify the cc-switch target first, then start the
+shim and point Claude Science at it:
+
+```text
+Claude Science -> 127.0.0.1:15722 science-shim -> 127.0.0.1:15721 cc-switch
+```
+
+You can also run the shim manually:
 
 ```bash
 ./scripts/start-science-shim.sh
 ./scripts/launch-science.sh --proxy-url http://127.0.0.1:15722
 ```
 
-The shim listens on `127.0.0.1:15722`, forwards to cc-switch at
-`127.0.0.1:15721`, and only rewrites the DeepSeek-incompatible thinking fields.
-Stop it with:
+The shim only rewrites the DeepSeek-incompatible thinking fields. Stop a
+manually started shim with:
 
 ```bash
 ./scripts/stop-science-shim.sh
 ```
+
+Shim modes:
+
+- `never`: do not use the shim. This is the default and is correct for cc-switch builds with native Claude Science rewrites.
+- `always`: start the shim and point Claude Science at `SCIENCE_SHIM_URL`.
+- `auto`: use the shim when the launcher can tell from `CC_SWITCH_REPO` that native rewrites are absent, or when `CC_SWITCH_PROXY_URL` already points at the shim listener.
 
 ## Validation
 
@@ -245,5 +270,7 @@ Thinking mode does not support this tool_choice
 - `scripts/count-toolchoice-errors.sh`: count DeepSeek thinking/tool-choice errors in Science logs.
 - `scripts/query-artifacts.sh`: inspect artifact records in the managed profile DB.
 
-`launch-science.sh` and the shim start/stop scripts write only to the managed
-profile. They do not read, print, or save real third-party API keys.
+`launch-science.sh` writes profile files only under the managed profile. The
+shim start/stop scripts write their pid/log files under that profile and use
+`launchctl` to manage the local shim process. They do not read, print, or save
+real third-party API keys.

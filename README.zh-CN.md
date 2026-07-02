@@ -49,8 +49,9 @@ CC_SWITCH_PROXY_URL=http://127.0.0.1:15721
 1. 生成或刷新 `~/.cc-switch/claude-science-proxy` managed profile。
 2. 写入 Claude Science 认可的 encrypted proxy OAuth token。
 3. 如果 `127.0.0.1:15721` 没有监听，并且设置了 `CC_SWITCH_REPO`，自动执行 `pnpm dev` 启动 cc-switch。
-4. 用 `ANTHROPIC_BASE_URL=http://127.0.0.1:15721` 启动 Claude Science。
-5. 打开 Claude Science URL。
+4. 在 `SCIENCE_SHIM_MODE` 需要时自动启动本地 Science shim。
+5. 用选定的 proxy URL 启动 Claude Science。
+6. 打开 Claude Science URL。
 
 不想自动打开浏览器：
 
@@ -62,6 +63,12 @@ CC_SWITCH_PROXY_URL=http://127.0.0.1:15721
 
 ```bash
 ./scripts/launch-science.sh --no-start-cc-switch
+```
+
+旧版 cc-switch 需要强制启用 DeepSeek 兼容 shim：
+
+```bash
+SCIENCE_SHIM_MODE=always ./scripts/launch-science.sh
 ```
 
 如果脚本自动启动了 cc-switch dev，可用下面命令停止：
@@ -126,19 +133,37 @@ Thinking mode does not support this tool_choice
 ```
 
 如果你的本地 cc-switch 版本还没有包含这些 request rewrite，可以在启动
-Claude Science 前先运行轻量本地 shim：
+Claude Science 时启用轻量本地 shim：
+
+```bash
+SCIENCE_SHIM_MODE=always ./scripts/launch-science.sh
+```
+
+launcher 会先启动或确认 cc-switch target，再启动 shim，并让 Claude
+Science 连接 shim：
+
+```text
+Claude Science -> 127.0.0.1:15722 science-shim -> 127.0.0.1:15721 cc-switch
+```
+
+也可以手动启动 shim：
 
 ```bash
 ./scripts/start-science-shim.sh
 ./scripts/launch-science.sh --proxy-url http://127.0.0.1:15722
 ```
 
-shim 会监听 `127.0.0.1:15722`，转发到 `127.0.0.1:15721` 的
-cc-switch，只改写 DeepSeek 不兼容的 thinking 字段。停止 shim：
+shim 只改写 DeepSeek 不兼容的 thinking 字段。停止手动启动的 shim：
 
 ```bash
 ./scripts/stop-science-shim.sh
 ```
+
+shim 模式：
+
+- `never`：不使用 shim。默认值，适合已经内置 Claude Science rewrite 的 cc-switch。
+- `always`：启动 shim，并让 Claude Science 连接 `SCIENCE_SHIM_URL`。
+- `auto`：当 launcher 能从 `CC_SWITCH_REPO` 判断 native rewrite 缺失，或 `CC_SWITCH_PROXY_URL` 已经指向 shim listener 时启用 shim。
 
 ## 验证流程
 
@@ -244,4 +269,4 @@ Thinking mode does not support this tool_choice
 - `scripts/count-toolchoice-errors.sh`：统计 Science 日志中的 DeepSeek thinking/tool-choice 错误。
 - `scripts/query-artifacts.sh`：查询 managed profile DB 中的 artifact 记录。
 
-`launch-science.sh` 和 shim 启停脚本只写入 managed profile，不会读取、打印或保存真实第三方 API key。
+`launch-science.sh` 只在 managed profile 下写 profile 文件。shim 启停脚本会在 managed profile 下写 pid/log 文件，并使用 `launchctl` 管理本地 shim 进程。它们不会读取、打印或保存真实第三方 API key。

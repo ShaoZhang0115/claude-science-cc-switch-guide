@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_FILE=".env"
 OPEN_BROWSER=1
 START_CC_SWITCH=auto
@@ -16,6 +17,11 @@ Options:
   --config FILE          Load env config from FILE. Default: .env
   --cc-switch-repo DIR   cc-switch repo path. Used to auto-start `pnpm dev`.
   --proxy-url URL        cc-switch proxy URL. Default: http://127.0.0.1:15721
+  --shim-mode MODE       Science shim mode: never, always, or auto. Default: never
+  --use-shim             Shortcut for --shim-mode always.
+  --no-shim              Shortcut for --shim-mode never.
+  --shim-url URL         Science shim listen URL. Default: http://127.0.0.1:15722
+  --shim-target URL      Science shim target URL. Default: cc-switch proxy URL.
   --science-bin PATH     Claude Science CLI path. Default: ~/.claude-science/bin/claude-science
   --profile-dir DIR      Managed Science profile. Default: ~/.cc-switch/claude-science-proxy
   --no-open              Start Science but do not open the browser URL.
@@ -67,6 +73,26 @@ while [ "$#" -gt 0 ]; do
       CC_SWITCH_PROXY_URL="${2:?missing --proxy-url value}"
       shift 2
       ;;
+    --shim-mode)
+      SCIENCE_SHIM_MODE="${2:?missing --shim-mode value}"
+      shift 2
+      ;;
+    --use-shim)
+      SCIENCE_SHIM_MODE=always
+      shift
+      ;;
+    --no-shim)
+      SCIENCE_SHIM_MODE=never
+      shift
+      ;;
+    --shim-url)
+      SCIENCE_SHIM_URL="${2:?missing --shim-url value}"
+      shift 2
+      ;;
+    --shim-target)
+      SCIENCE_SHIM_TARGET="${2:?missing --shim-target value}"
+      shift 2
+      ;;
     --science-bin)
       CLAUDE_SCIENCE_BIN="${2:?missing --science-bin value}"
       shift 2
@@ -102,6 +128,9 @@ done
 PROFILE_DIR="${CC_SWITCH_SCIENCE_PROFILE:-$HOME/.cc-switch/claude-science-proxy}"
 SCIENCE_BIN="${CLAUDE_SCIENCE_BIN:-$HOME/.claude-science/bin/claude-science}"
 PROXY_URL="${CC_SWITCH_PROXY_URL:-http://127.0.0.1:15721}"
+SHIM_MODE="${SCIENCE_SHIM_MODE:-never}"
+SHIM_URL="${SCIENCE_SHIM_URL:-http://127.0.0.1:15722}"
+SHIM_TARGET="${SCIENCE_SHIM_TARGET:-$PROXY_URL}"
 CONFIG_PATH="$PROFILE_DIR/config.toml"
 PID_FILE="$PROFILE_DIR/cc-switch-dev.pid"
 DEV_LOG="$PROFILE_DIR/logs/cc-switch-dev.log"
@@ -117,20 +146,33 @@ die() {
   exit 1
 }
 
-proxy_port() {
+url_port() {
+  local url="$1"
   local host_port
-  host_port="${PROXY_URL#http://}"
+  host_port="${url#http://}"
   host_port="${host_port#https://}"
   host_port="${host_port%%/*}"
-  printf '%s\n' "${host_port##*:}"
+  if [ "$host_port" = "${host_port##*:}" ]; then
+    case "$url" in
+      https://*) printf '443\n' ;;
+      *) printf '80\n' ;;
+    esac
+  else
+    printf '%s\n' "${host_port##*:}"
+  fi
 }
 
-proxy_host() {
+url_host() {
+  local url="$1"
   local host_port
-  host_port="${PROXY_URL#http://}"
+  host_port="${url#http://}"
   host_port="${host_port#https://}"
   host_port="${host_port%%/*}"
   printf '%s\n' "${host_port%%:*}"
+}
+
+same_endpoint() {
+  [ "$(url_host "$1")" = "$(url_host "$2")" ] && [ "$(url_port "$1")" = "$(url_port "$2")" ]
 }
 
 is_port_listening() {
@@ -199,6 +241,86 @@ start_cc_switch_if_needed() {
     die "cc-switch proxy did not listen on $host:$port within ${WAIT_SECONDS}s"
   fi
   log "cc-switch proxy is listening on $host:$port"
+}
+
+detect_native_science_rewrite() {
+  if [ -z "${CC_SWITCH_REPO:-}" ] || [ ! -d "$CC_SWITCH_REPO" ]; then
+    printf 'unknown\n'
+    return 0
+  fi
+
+  if command -v rg >/dev/null 2>&1; then
+    if rg -q \
+      -g '!node_modules/**' \
+      -g '!target/**' \
+      -g '!dist/**' \
+      -g '!build/**' \
+      -g '!.git/**' \
+      'Claude Science|claude-science|Thinking mode does not support this tool_choice|reasoning_effort|thinking.*tool_choice|tool_choice.*thinking|thinking.*adaptive' \
+      "$CC_SWITCH_REPO" 2>/dev/null; then
+      printf 'yes\n'
+    else
+      printf 'no\n'
+    fi
+    return 0
+  fi
+
+  printf 'unknown\n'
+}
+
+should_use_shim() {
+  case "$SHIM_MODE" in
+    never)
+      return 1
+      ;;
+    always)
+      return 0
+      ;;
+    auto)
+      if same_endpoint "$PROXY_URL" "$SHIM_URL"; then
+        log "shim auto mode selected because proxy URL points at the shim listener"
+        return 0
+      fi
+
+      local native
+      native="$(detect_native_science_rewrite)"
+      if [ "$native" = "yes" ]; then
+        log "native cc-switch Science rewrite detected; shim not needed"
+        return 1
+      fi
+      if [ "$native" = "no" ]; then
+        log "native cc-switch Science rewrite not detected; enabling shim in auto mode"
+        return 0
+      fi
+
+      log "cannot inspect cc-switch native Science rewrite; use SCIENCE_SHIM_MODE=always for old DeepSeek builds"
+      return 1
+      ;;
+    *)
+      die "SCIENCE_SHIM_MODE must be never, always, or auto; got: $SHIM_MODE"
+      ;;
+  esac
+}
+
+start_science_shim() {
+  local shim_host="$1"
+  local shim_port="$2"
+  [ -x "$SCRIPT_DIR/start-science-shim.sh" ] || die "Science shim launcher is not executable: $SCRIPT_DIR/start-science-shim.sh"
+
+  if same_endpoint "$SHIM_URL" "$SHIM_TARGET"; then
+    die "Science shim URL and target are the same ($SHIM_URL); set SCIENCE_SHIM_TARGET to the cc-switch proxy URL"
+  fi
+
+  log "starting Science shim $SHIM_URL -> $SHIM_TARGET"
+  CC_SWITCH_SCIENCE_PROFILE="$PROFILE_DIR" \
+  SCIENCE_SHIM_HOST="$shim_host" \
+  SCIENCE_SHIM_PORT="$shim_port" \
+  SCIENCE_SHIM_TARGET="$SHIM_TARGET" \
+    "$SCRIPT_DIR/start-science-shim.sh"
+
+  if ! wait_for_proxy "$shim_host" "$shim_port"; then
+    die "Science shim did not listen on $shim_host:$shim_port within ${WAIT_SECONDS}s"
+  fi
 }
 
 prepare_science_profile() {
@@ -407,14 +529,42 @@ launch_science() {
   fi
 }
 
-HOST="$(proxy_host)"
-PORT="$(proxy_port)"
+SHIM_ACTIVE=0
+if should_use_shim; then
+  SHIM_ACTIVE=1
+fi
+
+if [ "$SHIM_ACTIVE" -eq 1 ] && same_endpoint "$PROXY_URL" "$SHIM_URL" && [ -z "${SCIENCE_SHIM_TARGET:-}" ]; then
+  SHIM_TARGET="http://127.0.0.1:15721"
+fi
+
+if [ "$SHIM_ACTIVE" -eq 1 ]; then
+  HOST="$(url_host "$SHIM_TARGET")"
+  PORT="$(url_port "$SHIM_TARGET")"
+  SCIENCE_PROXY_URL="$SHIM_URL"
+  SHIM_HOST="$(url_host "$SHIM_URL")"
+  SHIM_PORT="$(url_port "$SHIM_URL")"
+else
+  HOST="$(url_host "$PROXY_URL")"
+  PORT="$(url_port "$PROXY_URL")"
+  SCIENCE_PROXY_URL="$PROXY_URL"
+fi
 
 log "profile: $PROFILE_DIR"
-log "proxy:   $PROXY_URL"
+log "cc-switch proxy: $PROXY_URL"
+if [ "$SHIM_ACTIVE" -eq 1 ]; then
+  log "Science shim:    $SHIM_URL -> $SHIM_TARGET"
+  log "Science proxy:   $SCIENCE_PROXY_URL"
+else
+  log "Science proxy:   $SCIENCE_PROXY_URL"
+fi
 
 prepare_science_profile
 start_cc_switch_if_needed "$HOST" "$PORT"
+if [ "$SHIM_ACTIVE" -eq 1 ]; then
+  start_science_shim "$SHIM_HOST" "$SHIM_PORT"
+fi
+PROXY_URL="$SCIENCE_PROXY_URL"
 launch_science
 
 log "ready"
